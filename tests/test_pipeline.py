@@ -321,3 +321,48 @@ def test_security_headers_and_docs_off(monkeypatch):
     r = TestClient(app_module.app).get("/")
     assert r.headers["X-Frame-Options"] == "DENY" and r.headers["X-Content-Type-Options"] == "nosniff"
     assert TestClient(app_module.app).get("/docs").status_code == 404
+
+
+def test_ratings_outside_the_scale_are_ignored():
+    from noor_ai.questions import score_of
+    assert [score_of(v) for v in ("4 - Good", 4, "5", 1.0)] == [4.0, 4.0, 5.0, 1.0]
+    for bad in ("9" * 400, 10 ** 400, float("inf"), float("nan"), 0, 6, -1, True, "Yes", "", None):
+        assert score_of(bad) is None
+
+
+def test_bad_submission_cannot_break_noors_inbox(monkeypatch):
+    import noor_ai.app as app_module
+    monkeypatch.delenv("NOOR_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("NOOR_DEV", "1")
+    monkeypatch.setenv("NOOR_RATE_FEEDBACK", "100")
+    monkeypatch.setattr(app_module, "noor", make())
+    app_module._hits.clear()
+    client = TestClient(app_module.app)
+    head = {"Content-Type": "application/json"}
+    bodies = ['{"answers": {"Q091": "%s"}}' % ("9" * 400), '{"answers": {"Q091": 1e999}}',
+              '{"answers": {"Q091": NaN}}', '{"answers": {"Q091": 1%s}}' % ("0" * 400),
+              '{"answers": {"Q091": [1e999]}}', '{"answers": {"Q023": "\\ud800"}}',
+              '{"comments": ["Nice farm \\ud800"]}', '{"lang": "\\ud800"}', '{"visitor_id": "\\ud800"}',
+              '{"guests": 1e999}']
+    for body in bodies:
+        assert client.post("/api/feedback", content=body, headers=head).status_code == 200, body[:60]
+    inbox = client.get("/api/feedback")
+    assert inbox.status_code == 200 and len(inbox.json()) == len(bodies)
+    assert client.get("/api/digest").status_code == 200 and client.get("/api/outbox").status_code == 200
+    assert client.get("/api/summary").status_code == 200
+    app_module._hits.clear()
+
+
+def test_visitors_never_see_noors_phone_number(monkeypatch):
+    import noor_ai.app as app_module
+    monkeypatch.delenv("NOOR_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("NOOR_DEV", "1")
+    noor = make()
+    noor.s.noor_phone = "+620000001234"
+    monkeypatch.setattr(app_module, "noor", noor)
+    app_module._hits.clear()
+    client = TestClient(app_module.app)
+    res = client.post("/api/feedback", json={"answers": {"Q091": "5 - Excellent"}, "comments": ["Nice."]})
+    assert res.status_code == 200 and "delivery" not in res.json() and "0000001234" not in res.text
+    assert client.get("/api/feedback").json()[0]["delivery"]["status"] == "printed"   # Noor still sees it
+    app_module._hits.clear()

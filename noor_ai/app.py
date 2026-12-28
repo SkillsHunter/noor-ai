@@ -49,7 +49,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from .i18n import VisitorLocalizer, languages, ui_strings
 from .pipeline import NoorAI, Submission
@@ -168,6 +168,20 @@ def redact(text: str) -> str:
     return _PHONE.sub(lambda m: "[redacted]" if len(_digits(m.group())) >= 9 else m.group(), text)
 
 
+def _storable(value):
+    """Make visitor JSON safe to store and send back. One value that JSON cannot carry (Infinity, NaN,
+    half a surrogate pair) would otherwise break Noor's whole inbox until a restart. Bad numbers -> None."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, (int, float)):
+        return value if abs(value) <= 1_000_000 else None     # nan and inf fail this too
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {_storable(k): _storable(v) for k, v in value.items()}
+    return value
+
+
 Comment = Annotated[str, StringConstraints(max_length=MAX_COMMENT_CHARS)]
 
 
@@ -178,6 +192,11 @@ class SubmissionIn(BaseModel):
     guests: int | None = Field(default=None, ge=0, le=500)
     visitor_id: str = Field(default="", max_length=64)
     lang: str = Field(default="en", max_length=12)
+
+    @model_validator(mode="before")
+    @classmethod
+    def storable_input(cls, data):
+        return _storable(data)
 
     @field_validator("answers")
     @classmethod
@@ -235,8 +254,9 @@ def api_feedback(sub: SubmissionIn):
         if isinstance(v, str) and q and q.response_type == "open_text":
             data["answers"][k] = redact(v)
     data["answers"].setdefault("Q001", date.today().isoformat())
-    res = noor.process(Submission(**data))
-    return asdict(res)
+    res = asdict(noor.process(Submission(**data)))
+    del res["delivery"]          # holds Noor's phone number; only her side may see it
+    return res
 
 
 @app.get("/api/feedback", dependencies=[Depends(noor_only)])
