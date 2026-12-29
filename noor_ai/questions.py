@@ -30,11 +30,15 @@ class Question:
 
 
 def score_of(value):
-    """'4 - Good' -> 4, 4 -> 4, 'Yes' -> None."""
-    if isinstance(value, (int, float)):
-        return float(value)
-    m = re.match(r"\s*(\d+(\.\d+)?)", str(value or ""))
-    return float(m.group(1)) if m else None
+    """'4 - Good' -> 4, 4 -> 4, 'Yes' -> None. Anything outside the 1-5 scale (also inf, nan) -> None."""
+    if isinstance(value, bool):
+        return None
+    if not isinstance(value, (int, float)):
+        m = re.match(r"\s*(\d+(\.\d+)?)", str(value or ""))
+        if not m:
+            return None
+        value = float(m.group(1))
+    return float(value) if 1 <= value <= 5 else None
 
 
 class QuestionBank:
